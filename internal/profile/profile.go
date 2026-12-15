@@ -498,14 +498,26 @@ func WriteEvaluatedTargets(outDir, rawDir, lockFile string, built []*BuiltProfil
 		return nil, err
 	}
 
-	var results []WriteResult
-	lockDirty := false
+	// A template such as prod-{name}.json can name another target's output.
+	// Resolve the entire batch before publishing any files.
+	protected := make(map[string]bool)
 	for _, b := range built {
 		// Defense in depth against path traversal via target names derived
 		// from container labels.
 		if err := ValidateTargetName(b.TargetName); err != nil {
 			return nil, err
 		}
+		if !passed {
+			for _, pattern := range []string{committed, working} {
+				if path := ResolveTargetProfilePathN(pattern, b.TargetName, len(built)); path != "" {
+					protected[targetPathKey(path)] = true
+				}
+			}
+		}
+	}
+	var results []WriteResult
+	lockDirty := false
+	for _, b := range built {
 		ociBytes, err := json.MarshalIndent(b.OCI, "", "  ")
 		if err != nil {
 			return nil, err
@@ -520,6 +532,9 @@ func WriteEvaluatedTargets(outDir, rawDir, lockFile string, built []*BuiltProfil
 
 		profilePath := filepath.Join(outDir, b.TargetName+".json")
 		rawPath := filepath.Join(rawDir, b.TargetName+".profile.v1.json")
+		if !passed && protected[targetPathKey(rawPath)] {
+			return nil, fmt.Errorf("raw output %q conflicts with a reference profile", rawPath)
+		}
 		if err := writeFileAtomic(rawPath, rawBytes); err != nil {
 			return nil, err
 		}
@@ -530,29 +545,25 @@ func WriteEvaluatedTargets(outDir, rawDir, lockFile string, built []*BuiltProfil
 			RawPath:     rawPath,
 		}
 
-		if !passed && (sameTargetPath(profilePath, ResolveTargetProfilePathN(committed, b.TargetName, len(built))) ||
-			sameTargetPath(profilePath, ResolveTargetProfilePathN(working, b.TargetName, len(built)))) {
+		keepReference := !passed && protected[targetPathKey(profilePath)]
+		if !keepReference {
+			if existingBytes, err := ReadFileNoSymlink(profilePath); err == nil {
+				lockedHash, hasLock := lookupLockHash(lock.Files, profilePath, b.TargetName)
+				res.ProtectedManualEdit = !hasLock || lockedHash != sha256Hex(existingBytes)
+			} else if !os.IsNotExist(err) {
+				return nil, err
+			}
+		}
+		if keepReference || res.ProtectedManualEdit {
 			res.SuggestedPath = filepath.Join(outDir, b.TargetName+".suggested.json")
+			if !passed && protected[targetPathKey(res.SuggestedPath)] {
+				return nil, fmt.Errorf("suggested output %q conflicts with a reference profile", res.SuggestedPath)
+			}
 			if err := writeFileAtomic(res.SuggestedPath, ociBytes); err != nil {
 				return nil, err
 			}
 			results = append(results, res)
 			continue
-		}
-		if existingBytes, err := ReadFileNoSymlink(profilePath); err == nil {
-			existingHash := sha256Hex(existingBytes)
-			lockedHash, hasLock := lookupLockHash(lock.Files, profilePath, b.TargetName)
-			if !hasLock || lockedHash != existingHash {
-				res.ProtectedManualEdit = true
-				res.SuggestedPath = filepath.Join(outDir, b.TargetName+".suggested.json")
-				if err := writeFileAtomic(res.SuggestedPath, ociBytes); err != nil {
-					return nil, err
-				}
-				results = append(results, res)
-				continue
-			}
-		} else if !os.IsNotExist(err) {
-			return nil, err
 		}
 
 		if err := writeFileAtomic(profilePath, ociBytes); err != nil {
@@ -564,6 +575,9 @@ func WriteEvaluatedTargets(outDir, rawDir, lockFile string, built []*BuiltProfil
 	}
 
 	if lockDirty {
+		if !passed && protected[targetPathKey(lockFile)] {
+			return nil, fmt.Errorf("lock file %q conflicts with a reference profile", lockFile)
+		}
 		if err := saveLockFile(lockFile, lock); err != nil {
 			return nil, err
 		}
@@ -667,15 +681,17 @@ func SyncCommittedProfiles(
 }
 
 func sameTargetPath(a, b string) bool {
-	absA, errA := filepath.Abs(a)
-	absB, errB := filepath.Abs(b)
-	if errA == nil && errB == nil {
-		if runtime.GOOS == "windows" {
-			return strings.EqualFold(filepath.Clean(absA), filepath.Clean(absB))
-		}
-		return filepath.Clean(absA) == filepath.Clean(absB)
+	return targetPathKey(a) == targetPathKey(b)
+}
+
+func targetPathKey(path string) string {
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
 	}
-	return filepath.Clean(a) == filepath.Clean(b)
+	if runtime.GOOS == "windows" {
+		path = strings.ToLower(path)
+	}
+	return filepath.Clean(path)
 }
 
 // ResolveTargetProfilePath mirrors diff.ResolveCommittedProfilePath for a single target.
