@@ -38,7 +38,7 @@ steps:
   - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
   - name: Start Seccomp Profiler
-    uses: alexno10/seccomp-profiler@aac8f4d5a8ef2a368ee72c09107ecde527e5015c # v1.2.1
+    uses: alexno10/seccomp-profiler@a9b74e8cd580b2e4bc310a0c96efd2ea712d759f # v1.2.2
 
   - name: Run your existing tests (Docker, Compose, or Testcontainers)
     run: docker compose run --rm api go test ./...
@@ -55,7 +55,7 @@ steps:
   - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
   - name: Start Seccomp Profiler
-    uses: alexno10/seccomp-profiler@aac8f4d5a8ef2a368ee72c09107ecde527e5015c # v1.2.1
+    uses: alexno10/seccomp-profiler@a9b74e8cd580b2e4bc310a0c96efd2ea712d759f # v1.2.2
     with:
       mode: start
 
@@ -64,7 +64,7 @@ steps:
 
   - name: Stop Profiler & Generate Profiles
     id: seccomp
-    uses: alexno10/seccomp-profiler@aac8f4d5a8ef2a368ee72c09107ecde527e5015c # v1.2.1
+    uses: alexno10/seccomp-profiler@a9b74e8cd580b2e4bc310a0c96efd2ea712d759f # v1.2.2
     with:
       mode: stop
 
