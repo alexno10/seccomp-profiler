@@ -10,6 +10,16 @@ import (
 	"github.com/alexno10/seccomp-profiler/internal/selector"
 )
 
+func TestUnavailableCoverageAndSuggestionGuidance(t *testing.T) {
+	md := report.RenderMarkdown(report.SummaryInput{Diffs: []*diff.TargetDiff{{TargetName: "api", Added: []diff.AddedSyscall{{Name: "read"}}}}, UpdatedPaths: []string{"api.suggested.json"}})
+	if strings.Contains(md, "0/0") || !strings.Contains(md, "N/A") {
+		t.Errorf("invalid static coverage: %s", md)
+	}
+	if strings.Contains(md, "Commit these files") || !strings.Contains(md, "Review") || !strings.Contains(md, "api.suggested.json") {
+		t.Errorf("suggestions need manual review: %s", md)
+	}
+}
+
 func TestRenderMarkdown(t *testing.T) {
 	built := &profile.BuiltProfile{
 		TargetName: "api",

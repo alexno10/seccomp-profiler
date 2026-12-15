@@ -107,12 +107,27 @@ func RenderMarkdown(in SummaryInput) string {
 	for _, note := range in.DriftNotes {
 		fmt.Fprintf(&b, "> [!WARNING]\n> %s\n\n", mdCell(note))
 	}
-	if len(in.UpdatedPaths) > 0 {
+	var updated, suggestions []string
+	for _, p := range in.UpdatedPaths {
+		if strings.HasSuffix(p, ".suggested.json") {
+			suggestions = append(suggestions, p)
+		} else {
+			updated = append(updated, p)
+		}
+	}
+	if len(updated) > 0 {
 		fmt.Fprintf(&b, "- **on-change: update-pr** wrote updated profiles to:\n")
-		for _, p := range in.UpdatedPaths {
+		for _, p := range updated {
 			fmt.Fprintf(&b, "  - `%s`\n", mdCell(p))
 		}
 		fmt.Fprintf(&b, "\n  Commit these files to accept the new syscalls.\n\n")
+	}
+	if len(suggestions) > 0 {
+		fmt.Fprintln(&b, "- **Suggested profiles** — Review the differences and apply desired changes to the original profiles before committing.")
+		for _, p := range suggestions {
+			fmt.Fprintf(&b, "  - `%s`\n", mdCell(p))
+		}
+		fmt.Fprintln(&b)
 	}
 
 	renderedDiffs := make(map[string]bool)
@@ -127,6 +142,8 @@ func RenderMarkdown(in SummaryInput) string {
 		if wr, ok := writeByTarget[tName]; ok {
 			if wr.ProtectedManualEdit {
 				fmt.Fprintf(&b, "- **Protected Hand-Edited Profile:** kept `%s` untouched; wrote suggested profile to `%s`\n", mdCell(wr.ProfilePath), mdCell(wr.SuggestedPath))
+			} else if wr.SuggestedPath != "" {
+				fmt.Fprintf(&b, "- **Gate failed** — kept reference `%s` unchanged. Review `%s` (raw: `%s`).\n", mdCell(wr.ProfilePath), mdCell(wr.SuggestedPath), mdCell(wr.RawPath))
 			} else {
 				fmt.Fprintf(&b, "- **Profile Output:** `%s` (raw: `%s`)\n", mdCell(wr.ProfilePath), mdCell(wr.RawPath))
 			}
@@ -241,12 +258,15 @@ func renderTargetDiff(b *strings.Builder, tName string, td *diff.TargetDiff, pru
 			} else if a.ApprovalExpired {
 				status = fmt.Sprintf("Expired (%s)", mdCell(a.ApprovalExpires))
 			}
-			fmt.Fprintf(b, "| `%s` | `%s` | `%s` | `%d/%d` | %s | %s |\n",
+			coverage := "N/A"
+			if a.ContainerTotal > 0 {
+				coverage = fmt.Sprintf("%d/%d", a.ContainersSeen, a.ContainerTotal)
+			}
+			fmt.Fprintf(b, "| `%s` | `%s` | `%s` | `%s` | %s | %s |\n",
 				mdCell(a.Name),
 				mdCell(string(a.Risk)),
 				mdCell(strings.Join(a.Sources, ", ")),
-				a.ContainersSeen,
-				a.ContainerTotal,
+				coverage,
 				status,
 				mdCell(a.RiskReason),
 			)

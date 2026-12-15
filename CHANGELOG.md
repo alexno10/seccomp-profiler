@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.2 (2026-12-15)
+
+- Preserve reference profiles and their lock entries when `stop` or `merge` fails the gate with shared output paths. Keep raw diagnostics and write a separate `.suggested.json` candidate.
+- Count identical raw shards once and reject overlapping container IDs within a target when totals cannot be separated. Track session errors across targets and repeated merges using optional raw v1 fields.
+- Report cgroup snapshot and cleanup failures at stop. Keep counters available when the snapshot fails.
+- Show `N/A` for unavailable container coverage and distinguish suggested files from updated profiles in Markdown reports.
+- Clarify how the container and language runtime baselines interact. Build the embedded eBPF object before the Go binary, including on parallel builds.
+
 ## 1.2.1 (2026-11-20)
 
 Comprehensive security and reliability audit remediation release across eBPF kernel tracing, syscall tables, Go daemon/correlator/selector/profile/diff/report engines, GitHub Action supply-chain isolation, and CI workflows.

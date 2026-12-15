@@ -2,7 +2,7 @@
 
 CLANG ?= clang
 GO ?= go
-VERSION ?= 1.2.1
+VERSION ?= 1.2.2
 UNAME_M := $(shell uname -m)
 ifeq ($(UNAME_M),aarch64)
 BPF_ARCH_DEFINE ?= -D__TARGET_ARCH_arm64
@@ -14,7 +14,7 @@ endif
 BPF_CFLAGS ?= -O2 -g -ffile-prefix-map=$(CURDIR)=. -Wall -Werror -target bpf $(BPF_ARCH_DEFINE)
 GO_LDFLAGS ?= -s -w -buildid= -X main.version=$(VERSION)
 
-all: bpf build
+all: build
 
 generate:
 	$(GO) generate ./...
@@ -31,7 +31,7 @@ bpf-arm64:
 	$(CLANG) -O2 -g -ffile-prefix-map=$(CURDIR)=. -Wall -Werror -target bpf -D__TARGET_ARCH_arm64 -c bpf/profiler.bpf.c -o bpf/profiler.bpf.o
 	cp bpf/profiler.bpf.o internal/ebpf/profiler.bpf.o
 
-build:
+build: bpf
 	CGO_ENABLED=0 $(GO) build -tags embed_bpf -trimpath -buildvcs=false -ldflags="$(GO_LDFLAGS)" -o bin/seccomp-profiler ./cmd/seccomp-profiler
 
 test:

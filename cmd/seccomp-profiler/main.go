@@ -24,7 +24,7 @@ import (
 )
 
 // version is overridden at build time with -ldflags "-X main.version=<tag>".
-var version = "1.2.1"
+var version = "1.2.2"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -449,11 +449,9 @@ func runMerge(args []string) error {
 		diffs = append(diffs, td)
 	}
 
-	var mergedKernelErrs ebpf.ErrorStats
-	for _, r := range raws {
-		if r != nil {
-			mergedKernelErrs = mergedKernelErrs.Add(r.KernelErrors)
-		}
+	mergedKernelErrs, err := profile.MergedKernelErrors(built)
+	if err != nil {
+		return err
 	}
 
 	var driftNotes []string
@@ -486,7 +484,7 @@ func runMerge(args []string) error {
 		}
 		driftNotes = append(driftNotes, summary)
 	}
-	writeRes, err := profile.WriteTargetFiles(*outDir, *rawDir, *lockFile, built)
+	writeRes, err := profile.WriteEvaluatedTargets(*outDir, *rawDir, *lockFile, built, passed, *committedPattern, *workingCommitted)
 	if err != nil {
 		return err
 	}

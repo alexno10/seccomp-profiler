@@ -3,6 +3,7 @@ package daemon
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -161,6 +162,7 @@ type Server struct {
 	mu            sync.Mutex
 	stopMu        sync.Mutex
 	stopping      atomic.Bool
+	reclaimErrors uint64 // guarded by mu, frozen when stopping becomes true
 	stopped       bool
 	shuttingDown  bool
 	cachedResp    *StopResponse
@@ -264,7 +266,7 @@ func (s *Server) Start(ctx context.Context) error {
 					if ev.Type == ebpf.EventCgroupMkdir && !s.stopping.Load() && s.correlator.IsCgroupContainerDead(ev.CgroupID) {
 						s.mu.Lock()
 						if !s.stopping.Load() && !s.shuttingDown {
-							docker.ReclaimCgroup(s.correlator, s.collector, ev.CgroupID)
+							s.reclaimLocked(ev.CgroupID)
 						}
 						s.mu.Unlock()
 					}
@@ -302,10 +304,17 @@ func (s *Server) HandleDockerEvent(ev docker.DockerEvent) {
 		s.mu.Lock()
 		if !s.stopping.Load() && !s.shuttingDown {
 			for _, cgID := range s.correlator.CgroupsForContainer(ev.ID) {
-				docker.ReclaimCgroup(s.correlator, s.collector, cgID)
+				s.reclaimLocked(cgID)
 			}
 		}
 		s.mu.Unlock()
+	}
+}
+
+func (s *Server) reclaimLocked(id uint64) {
+	if err := docker.ReclaimCgroup(s.correlator, s.collector, id); err != nil {
+		s.reclaimErrors++
+		fmt.Fprintf(os.Stderr, "[seccomp-profiler] warn: %v\n", err)
 	}
 }
 
@@ -469,6 +478,7 @@ func (s *Server) executeStop() *StopResponse {
 		}
 		kernelErrs = errs
 	}
+	kernelErrs.ReclaimErrors += s.reclaimErrors
 
 	s.correlator.WaitResolutions(250 * time.Millisecond)
 	records := s.correlator.BuildRecords(stats)
@@ -491,9 +501,11 @@ func (s *Server) executeStop() *StopResponse {
 
 	var builtProfiles []*profile.BuiltProfile
 	committedByTarget := make(map[string]*profile.OCISeccompProfile)
+	sessionID := rand.Text()
 
 	for _, t := range matchedTargets {
 		bp, err := profile.Build(t, profile.BuildOptions{
+			SessionID:        sessionID,
 			Arch:             s.cfg.Arch,
 			Kernel:           s.cfg.Kernel,
 			GeneratorVersion: s.cfg.GeneratorVersion,
@@ -589,7 +601,7 @@ func (s *Server) executeStop() *StopResponse {
 		return s.finishStop(&StopResponse{OK: false, Error: err.Error()})
 	}
 
-	writeResults, err := profile.WriteTargetFiles(s.cfg.OutputDir, s.cfg.RawDir, s.cfg.LockFile, builtProfiles)
+	writeResults, err := profile.WriteEvaluatedTargets(s.cfg.OutputDir, s.cfg.RawDir, s.cfg.LockFile, builtProfiles, gatePassed, s.cfg.CommittedProfile, s.cfg.WorkingCommitted)
 	if err != nil {
 		return s.finishStop(&StopResponse{OK: false, Error: err.Error()})
 	}

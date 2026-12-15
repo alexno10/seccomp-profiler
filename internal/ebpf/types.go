@@ -27,6 +27,7 @@ type ErrorStats struct {
 	PathTruncations uint64 `json:"pathTruncations"`
 	ReadErrors      uint64 `json:"readErrors,omitempty"`
 	DecodeErrors    uint64 `json:"decodeErrors,omitempty"`
+	ReclaimErrors   uint64 `json:"reclaimErrors,omitempty"`
 }
 
 func (e ErrorStats) Any() bool {
@@ -35,7 +36,7 @@ func (e ErrorStats) Any() bool {
 		e.OobSyscalls > 0 ||
 		e.PathTruncations > 0 ||
 		e.ReadErrors > 0 ||
-		e.DecodeErrors > 0
+		e.DecodeErrors > 0 || e.ReclaimErrors > 0
 }
 
 func (e ErrorStats) Add(other ErrorStats) ErrorStats {
@@ -46,12 +47,13 @@ func (e ErrorStats) Add(other ErrorStats) ErrorStats {
 		PathTruncations: e.PathTruncations + other.PathTruncations,
 		ReadErrors:      e.ReadErrors + other.ReadErrors,
 		DecodeErrors:    e.DecodeErrors + other.DecodeErrors,
+		ReclaimErrors:   e.ReclaimErrors + other.ReclaimErrors,
 	}
 }
 
 func (e ErrorStats) String() string {
-	return fmt.Sprintf("cgroupMapFull=%d ringbufDrops=%d oobSyscalls=%d pathTruncations=%d readErrors=%d decodeErrors=%d",
-		e.CgroupMapFull, e.RingbufDrops, e.OobSyscalls, e.PathTruncations, e.ReadErrors, e.DecodeErrors)
+	return fmt.Sprintf("cgroupMapFull=%d ringbufDrops=%d oobSyscalls=%d pathTruncations=%d readErrors=%d decodeErrors=%d reclaimErrors=%d",
+		e.CgroupMapFull, e.RingbufDrops, e.OobSyscalls, e.PathTruncations, e.ReadErrors, e.DecodeErrors, e.ReclaimErrors)
 }
 
 type KernelEvent struct {

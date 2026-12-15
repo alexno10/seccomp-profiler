@@ -129,6 +129,8 @@ type RawSyscallEntry struct {
 }
 
 type RawProfileV1 struct {
+	SessionID        string                     `json:"sessionId,omitempty"`
+	ErrorsBySession  map[string]ebpf.ErrorStats `json:"errorsBySession,omitempty"`
 	SchemaVersion    string                     `json:"schemaVersion"`
 	GeneratedAt      string                     `json:"generatedAt"`
 	GeneratorVersion string                     `json:"generatorVersion"`
@@ -139,6 +141,7 @@ type RawProfileV1 struct {
 }
 
 type BuildOptions struct {
+	SessionID        string
 	Arch             syscalls.Arch
 	Kernel           string
 	GeneratorVersion string
@@ -178,7 +181,7 @@ func Build(target selector.MatchedTarget, opts BuildOptions) (*BuiltProfile, err
 	}
 	ver := opts.GeneratorVersion
 	if ver == "" {
-		ver = "1.2.1"
+		ver = "1.2.2"
 	}
 
 	// 32-bit compat syscalls are reported but deliberately not profiled:
@@ -373,6 +376,7 @@ func Build(target selector.MatchedTarget, opts BuildOptions) (*BuiltProfile, err
 	}
 
 	raw := RawProfileV1{
+		SessionID:        opts.SessionID,
 		SchemaVersion:    "v1",
 		GeneratedAt:      genAt.UTC().Format(time.RFC3339),
 		GeneratorVersion: ver,
@@ -476,6 +480,12 @@ func LoadLockHashes(lockFile string) (map[string]string, error) {
 }
 
 func WriteTargetFiles(outDir, rawDir, lockFile string, built []*BuiltProfile) ([]WriteResult, error) {
+	return WriteEvaluatedTargets(outDir, rawDir, lockFile, built, true, "", "")
+}
+
+// WriteEvaluatedTargets keeps diagnostics available on failure without publishing
+// candidates over a reference, including the working copy of a PR base profile.
+func WriteEvaluatedTargets(outDir, rawDir, lockFile string, built []*BuiltProfile, passed bool, committed, working string) ([]WriteResult, error) {
 	if err := mkdirAllChown(outDir, 0o755); err != nil {
 		return nil, err
 	}
@@ -489,6 +499,7 @@ func WriteTargetFiles(outDir, rawDir, lockFile string, built []*BuiltProfile) ([
 	}
 
 	var results []WriteResult
+	lockDirty := false
 	for _, b := range built {
 		// Defense in depth against path traversal via target names derived
 		// from container labels.
@@ -519,6 +530,15 @@ func WriteTargetFiles(outDir, rawDir, lockFile string, built []*BuiltProfile) ([
 			RawPath:     rawPath,
 		}
 
+		if !passed && (sameTargetPath(profilePath, ResolveTargetProfilePathN(committed, b.TargetName, len(built))) ||
+			sameTargetPath(profilePath, ResolveTargetProfilePathN(working, b.TargetName, len(built)))) {
+			res.SuggestedPath = filepath.Join(outDir, b.TargetName+".suggested.json")
+			if err := writeFileAtomic(res.SuggestedPath, ociBytes); err != nil {
+				return nil, err
+			}
+			results = append(results, res)
+			continue
+		}
 		if existingBytes, err := ReadFileNoSymlink(profilePath); err == nil {
 			existingHash := sha256Hex(existingBytes)
 			lockedHash, hasLock := lookupLockHash(lock.Files, profilePath, b.TargetName)
@@ -539,11 +559,14 @@ func WriteTargetFiles(outDir, rawDir, lockFile string, built []*BuiltProfile) ([
 			return nil, err
 		}
 		lock.Files[lockKey(profilePath)] = sha256Hex(ociBytes)
+		lockDirty = true
 		results = append(results, res)
 	}
 
-	if err := saveLockFile(lockFile, lock); err != nil {
-		return nil, err
+	if lockDirty {
+		if err := saveLockFile(lockFile, lock); err != nil {
+			return nil, err
+		}
 	}
 
 	return results, nil
@@ -1018,17 +1041,36 @@ func MergeRawProfiles(raws []*RawProfileV1, generatedAt time.Time, generatorVers
 		generatedAt = time.Now().UTC()
 	}
 	if generatorVersion == "" {
-		generatorVersion = "1.2.1"
+		generatorVersion = "1.2.2"
 	}
 
 	byTarget := make(map[string][]*RawProfileV1)
+	seen := make(map[string]bool)
 	var targetOrder []string
 	for _, r := range raws {
-		if r == nil || r.Target.Name == "" {
+		if r == nil {
 			continue
 		}
 		if err := ValidateTargetName(r.Target.Name); err != nil {
 			return nil, fmt.Errorf("invalid target name in shard %q: %w", r.Target.Name, err)
+		}
+		// Hash the decoded artifact so a copy in a different job directory or
+		// with different JSON formatting contributes only once.
+		data, err := json.Marshal(r)
+		if err != nil {
+			return nil, err
+		}
+		key := sha256Hex(data)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		if r.SessionID == "" && len(r.ErrorsBySession) == 0 && r.KernelErrors.Any() {
+			// Older v1 shards have no evidence of shared sessions. Preserve
+			// independent totals and their identity across subsequent merges.
+			legacy := *r
+			legacy.SessionID = "legacy-" + key
+			r = &legacy
 		}
 		name := r.Target.Name
 		if _, exists := byTarget[name]; !exists {
@@ -1061,34 +1103,33 @@ func MergeRawProfiles(raws []*RawProfileV1, generatedAt time.Time, generatorVers
 			arch = syscalls.ArchAMD64
 		}
 
-		containerIdx := make(map[string]int)
+		containerIDs := make(map[string]bool)
 		var mergedContainers []RawContainerInfo
 		summaryOnlyContainers := 0
 		runtimeSet := make(map[string]bool)
 		var compatCount uint64
-		var mergedErrors ebpf.ErrorStats
+		sessions := make(sessionErrors)
 		mergedSyscalls := make(map[string]*RawSyscallEntry)
 
 		for _, s := range shards {
 			compatCount += s.Target.CompatSyscallCount
-			mergedErrors = mergedErrors.Add(s.KernelErrors)
+			if err := sessions.include(s); err != nil {
+				return nil, fmt.Errorf("target %s: %w", tName, err)
+			}
 			for _, rt := range s.Target.DetectedRuntimes {
 				if rt != "" {
 					runtimeSet[rt] = true
 				}
 			}
-			if len(s.Target.Containers) == 0 && s.Target.ContainerCount > 0 {
-				summaryOnlyContainers += s.Target.ContainerCount
+			if n := s.Target.ContainerCount - len(s.Target.Containers); n > 0 {
+				summaryOnlyContainers += n
 			}
 			for _, c := range s.Target.Containers {
 				if c.ID != "" {
-					if idx, ok := containerIdx[c.ID]; ok {
-						if c.Preexisting {
-							mergedContainers[idx].Preexisting = true
-						}
-						continue
+					if containerIDs[c.ID] {
+						return nil, fmt.Errorf("target %s: overlapping container %q: v1 shard totals cannot be split per container", tName, c.ID)
 					}
-					containerIdx[c.ID] = len(mergedContainers)
+					containerIDs[c.ID] = true
 				}
 				mergedContainers = append(mergedContainers, c)
 			}
@@ -1213,8 +1254,9 @@ func MergeRawProfiles(raws []*RawProfileV1, generatedAt time.Time, generatorVers
 				CompatSyscallCount: compatCount,
 				Containers:         mergedContainers,
 			},
-			KernelErrors: mergedErrors,
-			Syscalls:     finalSyscalls,
+			KernelErrors:    sessions.total(),
+			ErrorsBySession: sessions,
+			Syscalls:        finalSyscalls,
 		}
 		out = append(out, &BuiltProfile{
 			TargetName: tName,

@@ -135,7 +135,7 @@ accepted:
 | `include-preexisting` | `false` | Also profile containers that were already running at start. They are flagged `"preexisting": true` in the raw artifact because their early syscalls were never observed. |
 | `output-dir` | `.seccomp-profiler/profiles` | Directory where generated `<target>.json` OCI seccomp profiles are written. |
 | `committed-profile` | `.seccomp-profiler/profiles/{name}.json` | Path template, directory, or file path of committed reference profile(s) for PR diffing. |
-| `baseline` | `standard` | Baseline layer mode: `standard` (runtime + safe lifecycle syscalls), `minimal` (runtime handover only), or `none` (strictly observed syscalls only). Invalid values fail fast at start. |
+| `baseline` | `standard` | Container baseline mode. `standard` includes runtime handover and lifecycle syscalls, `minimal` includes handover only, and `none` disables this layer. The language `runtime` layer, `extra-allow`, and retention of committed entries are independent. |
 | `runtime` | `auto` | Language runtime baseline: `auto`, `go`, `node`, `python`, `java`, or `none`. |
 | `extra-allow` | `""` | Comma- or newline-separated list of additional syscalls to allow. Unknown syscall names fail fast. |
 | `prune` | `false` | Do not merge syscalls removed from the committed profile back into the generated output (restores least-privilege; removed syscalls are listed in the summary). |
@@ -153,7 +153,7 @@ accepted:
 | `high-risk-count` | Number of unapproved high-risk syscalls detected. |
 | `gate-passed` | `true` if the security gate passed, `false` otherwise. |
 
-The gate additionally fails when kernel-side error counters are non-zero (a BPF map filled up, a ring buffer event was dropped, or an out-of-range syscall id was seen) — an incomplete observation must never pass silently.
+The gate also fails if collection reports errors, including failed cgroup snapshots or cleanup. When the output path matches the reference or its working copy, a failed gate leaves the reference intact and writes the candidate to `{name}.suggested.json` alongside it. Review the candidate and apply any intended changes to the reference. The raw artifact remains available for diagnosis.
 
 ---
 
@@ -169,6 +169,10 @@ seccomp-profiler merge \
   --committed-profile ".seccomp-profiler/profiles/{name}.json" \
   --fail-on high-risk
 ```
+
+`merge` counts identical raw artifacts once, even when copied to different paths. Use independent shards for each target. If different shards for one target share a container ID, `merge` reports an error because v1 totals cannot be split by container.
+
+Starting with v1.2.2, raw files from the same collection share a `sessionId`. Merged files preserve nonzero counts in `errorsBySession` so each session's errors count once across targets and subsequent merges. Distinct older artifacts lack session IDs, so their error counts are added independently.
 
 ---
 

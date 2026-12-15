@@ -249,14 +249,21 @@ func (c *Correlator) IsCgroupContainerDead(cgID uint64) bool {
 
 // ReclaimCgroup flushes any recorded stats for cgID into corr and removes the
 // cgroup entry from the kernel eBPF maps.
-func ReclaimCgroup(corr *Correlator, collector ebpf.Collector, cgID uint64) {
+func ReclaimCgroup(corr *Correlator, collector ebpf.Collector, cgID uint64) error {
 	if corr == nil || collector == nil || cgID == 0 {
-		return
+		return nil
 	}
-	if st, ok, err := collector.FlushCgroup(cgID); err == nil && ok {
+	st, ok, err := collector.FlushCgroup(cgID)
+	if err != nil {
+		return fmt.Errorf("reclaim cgroup %d snapshot: %w", cgID, err)
+	}
+	if ok {
 		corr.RecordDeadStats(cgID, st)
 	}
-	_ = collector.DeleteCgroup(cgID)
+	if err := collector.DeleteCgroup(cgID); err != nil {
+		return fmt.Errorf("reclaim cgroup %d delete: %w", cgID, err)
+	}
+	return nil
 }
 
 func (c *Correlator) BindCgroup(cgroupID uint64, containerID string) {
